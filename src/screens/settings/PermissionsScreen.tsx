@@ -83,6 +83,8 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
   const [tier, setTier] = useState<AccessTierKind | typeof NONE>(NONE);
   const [tierGroup, setTierGroup] = useState<Group>("OG");
   const [tierFlight, setTierFlight] = useState<Flight>("M");
+  const [accessSaving, setAccessSaving] = useState(false);
+  const [accessSaveError, setAccessSaveError] = useState<string | undefined>();
 
   const filteredRoster = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -94,6 +96,7 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
     setTier(cadet.accessOverride?.tier ?? NONE);
     setTierGroup(cadet.accessOverride?.group ?? "OG");
     setTierFlight(cadet.accessOverride?.flight ?? "M");
+    setAccessSaveError(undefined);
   };
 
   const saveAccessEdit = async () => {
@@ -106,8 +109,16 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
             group: TIER_NEEDS_GROUP.has(tier) ? tierGroup : undefined,
             flight: TIER_NEEDS_FLIGHT.has(tier) ? tierFlight : undefined,
           };
-    await updateCadetFields(editingCadet.id, { accessOverride: override });
-    setEditingCadet(undefined);
+    setAccessSaving(true);
+    setAccessSaveError(undefined);
+    try {
+      await updateCadetFields(editingCadet.id, { accessOverride: override });
+      setEditingCadet(undefined);
+    } catch (e) {
+      setAccessSaveError(e instanceof Error ? e.message : "Failed to save -- try again.");
+    } finally {
+      setAccessSaving(false);
+    }
   };
 
   // -- Section 2: Deviation Memo Assign Authority --
@@ -118,6 +129,9 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
   const [devFlight, setDevFlight] = useState<Flight>("M");
   const [devReviewOwnOnly, setDevReviewOwnOnly] = useState(true);
   const [devAlsoVisible, setDevAlsoVisible] = useState<PersonRef[]>([]);
+  const [devSaving, setDevSaving] = useState(false);
+  const [devSaveError, setDevSaveError] = useState<string | undefined>();
+  const [devListError, setDevListError] = useState<string | undefined>();
 
   const deviationOverrideRows = useMemo(() => sortedRoster.filter((c) => !!c.deviationAssignOverride), [sortedRoster]);
 
@@ -129,6 +143,7 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
     setDevFlight(o?.flight ?? "M");
     setDevReviewOwnOnly(o?.reviewOwnOnly ?? true);
     setDevAlsoVisible((o?.alsoVisibleEmails ?? []).map((email) => ({ email, name: roster.find((c) => c.email === email)?.name ?? email })));
+    setDevSaveError(undefined);
   };
 
   const saveDeviationEdit = async () => {
@@ -140,12 +155,25 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
       reviewOwnOnly: devReviewOwnOnly,
       alsoVisibleEmails: devAlsoVisible.length > 0 ? devAlsoVisible.map((p) => p.email) : undefined,
     };
-    await updateCadetFields(editingDeviationCadet.id, { deviationAssignOverride: override });
-    setEditingDeviationCadet(undefined);
+    setDevSaving(true);
+    setDevSaveError(undefined);
+    try {
+      await updateCadetFields(editingDeviationCadet.id, { deviationAssignOverride: override });
+      setEditingDeviationCadet(undefined);
+    } catch (e) {
+      setDevSaveError(e instanceof Error ? e.message : "Failed to save -- try again.");
+    } finally {
+      setDevSaving(false);
+    }
   };
 
   const removeDeviationOverride = async (cadet: Cadet) => {
-    await updateCadetFields(cadet.id, { deviationAssignOverride: undefined });
+    setDevListError(undefined);
+    try {
+      await updateCadetFields(cadet.id, { deviationAssignOverride: undefined });
+    } catch (e) {
+      setDevListError(e instanceof Error ? e.message : "Failed to remove -- try again.");
+    }
   };
 
   // -- Section 6: Root/Impersonation -- the one save gated behind a password re-check.
@@ -257,6 +285,7 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
               placeholder="Add an override for..."
             />
           </div>
+          {devListError && <p className="text-sm text-destructive">{devListError}</p>}
           <div className="overflow-auto rounded-md border border-input">
             <Table aria-label="Deviation assign overrides">
               <TableHeader>
@@ -472,12 +501,15 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
                     </Select>
                   </div>
                 )}
+                {accessSaveError && <p className="text-sm text-destructive">{accessSaveError}</p>}
               </div>
               <DialogFooter>
-                <Button variant="secondary" onClick={() => setEditingCadet(undefined)}>
+                <Button variant="secondary" onClick={() => setEditingCadet(undefined)} disabled={accessSaving}>
                   Cancel
                 </Button>
-                <Button onClick={saveAccessEdit}>Save</Button>
+                <Button onClick={saveAccessEdit} disabled={accessSaving}>
+                  {accessSaving ? "Saving..." : "Save"}
+                </Button>
               </DialogFooter>
             </>
           )}
@@ -549,12 +581,15 @@ export function PermissionsScreen({ roster, updateCadetFields, config, updateCon
                   <Label>Also visible to (view only, e.g. Montalvo seeing every Flight Commander's memos)</Label>
                   <PersonMultiCombobox people={activeRoster} value={devAlsoVisible} onChange={setDevAlsoVisible} />
                 </div>
+                {devSaveError && <p className="text-sm text-destructive">{devSaveError}</p>}
               </div>
               <DialogFooter>
-                <Button variant="secondary" onClick={() => setEditingDeviationCadet(undefined)}>
+                <Button variant="secondary" onClick={() => setEditingDeviationCadet(undefined)} disabled={devSaving}>
                   Cancel
                 </Button>
-                <Button onClick={saveDeviationEdit}>Save</Button>
+                <Button onClick={saveDeviationEdit} disabled={devSaving}>
+                  {devSaving ? "Saving..." : "Save"}
+                </Button>
               </DialogFooter>
             </>
           )}

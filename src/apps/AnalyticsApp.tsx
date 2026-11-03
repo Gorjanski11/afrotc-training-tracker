@@ -226,6 +226,11 @@ export function AnalyticsApp({
                     <DeviationsLogView
                       roster={memoRoster}
                       deviationMemos={deviationState.memos}
+                      events={eventsState.events}
+                      attendance={attendanceState.attendance}
+                      catalog={catalogState.catalog}
+                      completions={completionsState.completions}
+                      permissionsConfig={permissionsConfig}
                       unitScope={unitScope}
                       flightFilter={flightFilter}
                       onFlightFilterChange={setFlightFilter}

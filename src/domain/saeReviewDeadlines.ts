@@ -2,14 +2,39 @@ import { meetsRequirement } from "./progress";
 import { deriveClass, GROUPS, FLIGHTS, PROFICIENCY_CODES, type ProficiencyCode, type Group, type Flight } from "./constants";
 import type { Attendance, Cadet, Completion, PermissionsConfig, PmtEvent, TrainingObjective } from "./types";
 
-/** "late" = past its deadline but still within the 2-hour grace window (SOP: 2000 deadline, late until 2200). "missing" = past that window, still incomplete. */
-export type DeadlineStatus = "late" | "missing";
+/**
+ * Four-tier status-review flagging (policy change, 28 Oct 2026): automatic deviation memos for
+ * missed Accountability/TO deadlines are gone -- this is purely informational now, escalating
+ * through the same deadline every unit already has (2000 same-day for Accountability, Friday 2000
+ * of the Training Week for TO's):
+ *   - "pending": visible from 8 hours before the deadline (1200 when the deadline is 2000) -- just
+ *     surfaced early so the SAE can see what's still outstanding; no urgency implied yet.
+ *   - "ctd" ("Close To Deadline"): from 3 hours before the deadline (1700).
+ *   - "late": from the deadline itself (2000).
+ *   - "overdue": from 2 hours past the deadline (2200) -- SOP now counts this as an actual
+ *     deviation from meeting deadlines, but nothing is auto-assigned for it. The SAE reviews this
+ *     screen and assigns a Deviation Memo by hand if and when they decide to.
+ */
+export type DeadlineStatus = "pending" | "ctd" | "late" | "overdue";
 
-const LATE_WINDOW_MS = 2 * 3_600_000;
+export const DEADLINE_STATUS_LABEL: Record<DeadlineStatus, string> = { pending: "Pending", ctd: "CTD", late: "Late", overdue: "Overdue" };
+export const DEADLINE_STATUS_BADGE_VARIANT: Record<DeadlineStatus, "outline" | "secondary" | "warning" | "destructive"> = {
+  pending: "outline",
+  ctd: "secondary",
+  late: "warning",
+  overdue: "destructive",
+};
+
+const PENDING_WINDOW_MS = 8 * 3_600_000;
+const CTD_WINDOW_MS = 3 * 3_600_000;
+const OVERDUE_WINDOW_MS = 2 * 3_600_000;
 
 function statusForDeadline(deadlineMs: number, now: number): DeadlineStatus | undefined {
-  if (now < deadlineMs) return undefined;
-  return now < deadlineMs + LATE_WINDOW_MS ? "late" : "missing";
+  if (now < deadlineMs - PENDING_WINDOW_MS) return undefined;
+  if (now < deadlineMs - CTD_WINDOW_MS) return "pending";
+  if (now < deadlineMs) return "ctd";
+  if (now < deadlineMs + OVERDUE_WINDOW_MS) return "late";
+  return "overdue";
 }
 
 function activeNonCadre(roster: Cadet[]): Cadet[] {

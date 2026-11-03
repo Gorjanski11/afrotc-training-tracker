@@ -3,7 +3,15 @@ import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { isEntryOutsideWindow } from "../../domain/attendance";
 import { shortDate, shortDateTime } from "../../domain/memoAnalytics";
-import { accountabilityFlags, toFlags, type AccountabilityFlag, type ToFlag } from "../../domain/saeReviewDeadlines";
+import {
+  accountabilityFlags,
+  toFlags,
+  DEADLINE_STATUS_LABEL,
+  DEADLINE_STATUS_BADGE_VARIANT,
+  type AccountabilityFlag,
+  type ToFlag,
+  type DeadlineStatus,
+} from "../../domain/saeReviewDeadlines";
 import { formatCadetName } from "../../domain/nameUtils";
 import type { Attendance, Cadet, Completion, PermissionsConfig, PmtEvent, TrainingObjective } from "../../domain/types";
 
@@ -21,19 +29,20 @@ interface LateEntry {
   recordedAt: string;
 }
 
-function StatusBadge({ status }: { status: "late" | "missing" }) {
-  return status === "missing" ? <Badge variant="destructive">Missing</Badge> : <Badge variant="warning">Late</Badge>;
+function StatusBadge({ status }: { status: DeadlineStatus }) {
+  return <Badge variant={DEADLINE_STATUS_BADGE_VARIANT[status]}>{DEADLINE_STATUS_LABEL[status]}</Badge>;
 }
 
 /**
- * SAE-only (SOP 1 Oct 2026, Sections 3 and 4), organized by Training Week. Three compliance flags:
- * - Accountability not yet submitted past its 2000-same-day deadline, per Group/Flight, with the
- *   responsible commander and whether it's Late (within the 2hr grace window) or Missing (past it).
- * - Training Objectives not yet graded past their Friday-2000 deadline, per Group/Flight (GMC) or
- *   the SAE himself (POC), same Late/Missing distinction.
+ * SAE-only (SOP, policy updated 28 Oct 2026), organized by Training Week. Three compliance flags:
+ * - Accountability not yet submitted, per Group/Flight, with the responsible commander and its
+ *   status: Pending (from 1200) -> CTD (1700) -> Late (2000, the deadline) -> Overdue (2200 -- an
+ *   actual deviation, but no memo is auto-assigned; the SAE assigns one by hand if they choose to).
+ * - Training Objectives not yet graded, per Group/Flight (GMC) or the SAE himself (POC), same
+ *   Pending/CTD/Late/Overdue escalation against the Friday 2000 deadline.
  * - Accountability that WAS eventually submitted, but after the 2000 window (informational --
  *   already resolved, just flagged for awareness).
- * Purely informational -- nothing here blocks or auto-corrects anything.
+ * Purely informational -- nothing here blocks or auto-corrects anything, and nothing here sends a memo.
  */
 export function SaeReviewScreen({ roster, events, attendance, catalog, completions, permissionsConfig }: Props) {
   const rosterById = useMemo(() => new Map(roster.map((c) => [c.id, c])), [roster]);

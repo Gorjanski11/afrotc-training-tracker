@@ -185,8 +185,13 @@ export function SubmitAbsenceMemoScreen({ cadet, events, memos, createMemo, upda
     [futureEventsForTw, futureAsClass]
   );
   const hasFutureClassInfo = futureAddAsClass && futureAsClass !== NONE && futureClassDate.trim();
+  // Mirrors the immediate flow's `canSubmit` -- a future AS-Class absence can also be submitted
+  // standalone (no PMT checked at all), not just as an add-on to a future PMT absence.
   const canSubmitFuture =
-    futureSelectedIds.size > 0 && futureReason !== NONE && (futureReason !== "Other" || futureReasonOther.trim()) && !!futureFile;
+    (futureSelectedIds.size > 0 || hasFutureClassInfo) &&
+    futureReason !== NONE &&
+    (futureReason !== "Other" || futureReasonOther.trim()) &&
+    !!futureFile;
 
   // Immediate AS-Class absence: it can be submitted standalone (no covered PMT selected at all), so
   // it needs its own TW picker -- built from every known TW on the calendar, not just upcoming ones,

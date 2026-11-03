@@ -5,7 +5,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
-import { CalendarClock, Shirt, Handshake, MoreHorizontal, BarChart2, PieChart as PieChartIcon, Table2 } from "lucide-react";
+import { CalendarClock, Shirt, Handshake, MoreHorizontal, BarChart2, PieChart as PieChartIcon, Table2, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileFiltersButton } from "@/components/mobile/MobileFiltersButton";
 import { DEVIATION_REASONS, FLIGHTS, GROUPS, type Flight, type Group } from "../../domain/constants";
@@ -18,14 +18,21 @@ import {
   type DeviationCategory,
   type DeviationRowLabel,
 } from "../../domain/deviationAnalytics";
+import { accountabilityFlags, toFlags } from "../../domain/saeReviewDeadlines";
 import { compareByLastName, formatCadetNameCompact } from "../../domain/nameUtils";
 import { LiquidToggle } from "../../components/analytics/LiquidToggle";
 import type { UnitScope } from "../../domain/access";
-import type { Cadet, DeviationMemo } from "../../domain/types";
+import type { Attendance, Cadet, Completion, DeviationMemo, PermissionsConfig, PmtEvent, TrainingObjective } from "../../domain/types";
 
 interface Props {
   roster: Cadet[];
   deviationMemos: DeviationMemo[];
+  /** The 4 live-flag inputs, same shapes SAE Review uses, to compute the "Overdue, not yet memoed" count below (policy change, 28 Oct 2026: Overdue no longer auto-generates a memo). */
+  events: PmtEvent[];
+  attendance: Attendance[];
+  catalog: TrainingObjective[];
+  completions: Completion[];
+  permissionsConfig: PermissionsConfig;
   unitScope: UnitScope;
   flightFilter: Flight | "All";
   onFlightFilterChange: (v: Flight | "All") => void;
@@ -89,7 +96,20 @@ const UNIT_AXIS_OPTIONS = [
 ];
 
 /** SAE's/Cadre's detachment-wide deviation-memo overview (Section: Deviation's Log) -- same Flight/Group filter as the other 3 Analytics sub-tabs, no owner/assigner restriction (unlike Memorandums Analytics' default "concerning me only" scope), since this is a statistical overview rather than a personal review queue. */
-export function DeviationsLogView({ roster, deviationMemos, unitScope, flightFilter, onFlightFilterChange, groupFilter, onGroupFilterChange }: Props) {
+export function DeviationsLogView({
+  roster,
+  deviationMemos,
+  events,
+  attendance,
+  catalog,
+  completions,
+  permissionsConfig,
+  unitScope,
+  flightFilter,
+  onFlightFilterChange,
+  groupFilter,
+  onGroupFilterChange,
+}: Props) {
   const hideGroupFilter = unitScope.kind !== "all" && unitScope.kind !== "group-and-gmc";
   const hideFlightFilter = unitScope.kind === "flight" || unitScope.kind === "group";
   const scopedGroupOptions = unitScope.kind === "group-and-gmc" ? [unitScope.group] : GROUPS;
@@ -114,6 +134,21 @@ export function DeviationsLogView({ roster, deviationMemos, unitScope, flightFil
   const categoryCounts = useMemo(() => countByCategory(scopedMemos), [scopedMemos]);
   const rowCounts = useMemo(() => countByRow(scopedMemos), [scopedMemos]);
   const barData = useMemo(() => rowCounts.map((r) => ({ label: r.label, count: r.count })), [rowCounts]);
+
+  // Live Overdue counts (policy change, 28 Oct 2026) -- Accountability/TO deadlines no longer
+  // auto-generate a Deviation Memo once Overdue, so these are computed straight from SAE Review's
+  // own flag functions rather than from `deviationMemos`. Same Flight/Group filter as the rest of
+  // this page; TO's have no Group dimension, so a Group filter zeroes that count out.
+  const acctOverdueCount = useMemo(() => {
+    const flags = accountabilityFlags(events, roster, attendance, permissionsConfig).filter((f) => f.status === "overdue");
+    return flags.filter((f) => (flightFilter === "All" || (f.unitKind === "flight" && f.unitValue === flightFilter)) && (groupFilter === "All" || (f.unitKind === "group" && f.unitValue === groupFilter))).length;
+  }, [events, roster, attendance, permissionsConfig, flightFilter, groupFilter]);
+  const toOverdueCount = useMemo(() => {
+    if (groupFilter !== "All") return 0;
+    const flags = toFlags(events, catalog, roster, completions, permissionsConfig).filter((f) => f.status === "overdue");
+    return flags.filter((f) => flightFilter === "All" || f.unitValue === flightFilter).length;
+  }, [events, catalog, roster, completions, permissionsConfig, flightFilter, groupFilter]);
+  const totalOverdueCount = acctOverdueCount + toOverdueCount;
 
   const unitCounts = useMemo(() => countByUnit(scopedMemos, roster, unitAxis), [scopedMemos, roster, unitAxis]);
   const pieData = useMemo(() => unitCounts.map((u) => ({ name: u.unit, value: u.count })), [unitCounts]);
@@ -178,6 +213,25 @@ export function DeviationsLogView({ roster, deviationMemos, unitScope, flightFil
           <CategoryBox key={c.category} category={c.category} count={c.count} index={i} />
         ))}
       </div>
+
+      <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.05 }} className="mb-6">
+        <Card className={cn(totalOverdueCount > 0 && "border-destructive/40")}>
+          <CardContent className="flex flex-wrap items-center gap-4 py-3">
+            <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", totalOverdueCount > 0 ? "bg-destructive/10 text-destructive" : "bg-primary/10 text-primary")}>
+              <TriangleAlert className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-muted-foreground">Overdue, not yet memoed (live -- Accountability/TO Overdue flags with no Deviation Memo auto-assigned)</div>
+              <div className="flex flex-wrap items-baseline gap-3">
+                <span className={cn("text-2xl font-semibold tabular-nums", totalOverdueCount > 0 && "text-destructive")}>{totalOverdueCount}</span>
+                <span className="text-xs text-muted-foreground">
+                  Accountability: {acctOverdueCount} · TO's: {toOverdueCount}
+                </span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </motion.div>
 
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
         <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, delay: 0.1 }}>

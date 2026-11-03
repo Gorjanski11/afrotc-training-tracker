@@ -11,7 +11,15 @@ import { memoStatusVariant, shortDate, shortDateTimeBracketed } from "../../doma
 import { PdfLinkButton } from "../../components/PdfLinkButton";
 import { isCortesGaray } from "../../domain/access";
 import { formatCadetNameCompact } from "../../domain/nameUtils";
-import { accountabilityFlags, toFlags, type AccountabilityFlag, type ToFlag } from "../../domain/saeReviewDeadlines";
+import {
+  accountabilityFlags,
+  toFlags,
+  DEADLINE_STATUS_LABEL,
+  DEADLINE_STATUS_BADGE_VARIANT,
+  type AccountabilityFlag,
+  type ToFlag,
+  type DeadlineStatus,
+} from "../../domain/saeReviewDeadlines";
 import { WeekView } from "../../components/WeekView";
 import { StatusDot, StandingBadge } from "../analytics/AccountabilityAnalyticsView";
 import type { AbsenceMemo, Attendance, Cadet, Completion, DeviationMemo, PermissionsConfig, PmtEvent, TrainingObjective } from "../../domain/types";
@@ -100,6 +108,8 @@ function standingDetail(tally: BucketTally): string | undefined {
 // those is POC/Cadre's job, not something the cadet still owes.
 const ABSENCE_ACTIONABLE = new Set(["Assigned", "Returned"]);
 const DEVIATION_ACTIONABLE = new Set(["Assigned", "Late", "Returned"]);
+/** Most-severe-first ordering for the Missing Status Log table below. */
+const STATUS_PRIORITY: Record<DeadlineStatus, number> = { overdue: 0, late: 1, ctd: 2, pending: 3 };
 
 /** Section 13 -- every GMC or POC cadet's personal, self-service dashboard (own numbers only, no filters needed). Cortes Garay (SAE) gets a trimmed version -- standing detail and the week calendar drop, replaced with an SAE Review glance. */
 export function SelfServiceDashboardScreen({
@@ -220,7 +230,7 @@ export function SelfServiceDashboardScreen({
         status: g.status,
       }))
       .sort((a, b) => {
-        if (a.status !== b.status) return a.status === "missing" ? -1 : 1;
+        if (a.status !== b.status) return STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
         return (b.trainingWeek ?? 0) - (a.trainingWeek ?? 0);
       });
   }, [saeFlags, fullRoster]);
@@ -390,9 +400,7 @@ export function SelfServiceDashboardScreen({
                             <TableCell className="whitespace-nowrap">{row.responsible}</TableCell>
                             <TableCell className="whitespace-nowrap">{row.missing}</TableCell>
                             <TableCell>
-                              <Badge variant={row.status === "missing" ? "destructive" : "warning"}>
-                                {row.status === "missing" ? "Missing" : "Late"}
-                              </Badge>
+                              <Badge variant={DEADLINE_STATUS_BADGE_VARIANT[row.status]}>{DEADLINE_STATUS_LABEL[row.status]}</Badge>
                             </TableCell>
                           </TableRow>
                         ))}

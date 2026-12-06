@@ -195,6 +195,32 @@ export function DeviationMemosScreen({
     () => visibleMemos.filter((m) => m.status === "Submitted").sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "")),
     [visibleMemos]
   );
+  const reviewableSubmitted = useMemo(() => submitted.filter(canReview), [submitted, rule.reviewOwnOnly, userEmail]);
+
+  const [bulkAcceptConfirmOpen, setBulkAcceptConfirmOpen] = useState(false);
+  const [bulkAccepting, setBulkAccepting] = useState(false);
+  const [bulkAcceptError, setBulkAcceptError] = useState<string | undefined>();
+
+  /** "Accept all" -- bulk-applies the same decision a one-by-one Accept would, skipping the markup/notes step since there's no per-memo dialog open here. */
+  const bulkAcceptAll = async () => {
+    setBulkAccepting(true);
+    setBulkAcceptError(undefined);
+    try {
+      for (const m of reviewableSubmitted) {
+        await updateMemo(m.id, {
+          status: "Accepted",
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: currentPersonName(userEmail, roster),
+          reviewNotes: m.reviewNotes || "Accepted (bulk).",
+        });
+      }
+      setBulkAcceptConfirmOpen(false);
+    } catch (e) {
+      setBulkAcceptError(e instanceof Error ? e.message : "Failed to accept all -- try again.");
+    } finally {
+      setBulkAccepting(false);
+    }
+  };
   const assigned = useMemo(
     () => visibleMemos.filter((m) => m.status === "Assigned" || m.status === "Late").sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? "")),
     [visibleMemos]
@@ -444,7 +470,7 @@ export function DeviationMemosScreen({
 
       <div className="space-y-6">
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle>
               Submitted
               {submitted.length > 0 && (
@@ -453,6 +479,11 @@ export function DeviationMemosScreen({
                 </Badge>
               )}
             </CardTitle>
+            {reviewableSubmitted.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => setBulkAcceptConfirmOpen(true)}>
+                Accept all ({reviewableSubmitted.length})
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="pt-2">
             <div className="overflow-x-auto">
@@ -891,6 +922,33 @@ export function DeviationMemosScreen({
               </DialogFooter>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkAcceptConfirmOpen} onOpenChange={(o) => !bulkAccepting && setBulkAcceptConfirmOpen(o)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Accept all {reviewableSubmitted.length} submitted memos?</DialogTitle>
+            <DialogDescription>
+              Every memo below accepts exactly as-is, with its submitted PDF and no markup. This does not affect memos you can only view (CC'd).
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-48 overflow-y-auto text-sm space-y-1">
+            {reviewableSubmitted.map((m) => (
+              <li key={m.id} className="text-muted-foreground">
+                {m.cadetName} — {reasonDisplay(m)}
+              </li>
+            ))}
+          </ul>
+          {bulkAcceptError && <p className="text-sm text-destructive">{bulkAcceptError}</p>}
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setBulkAcceptConfirmOpen(false)} disabled={bulkAccepting}>
+              Cancel
+            </Button>
+            <Button onClick={bulkAcceptAll} disabled={bulkAccepting}>
+              {bulkAccepting ? "Accepting..." : `Accept all ${reviewableSubmitted.length}`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

@@ -294,6 +294,21 @@ export function AttendanceScreen({
     setPending((prev) => ({ ...prev, [cadetId]: { status: "AE", absenceReason: undefined, absenceReasonOther: undefined, notes: SPORTS_WAIVER_NOTE } }));
   };
 
+  /** Marks the same way Token does (so Clear below can tell "SAE override" apart from a real memo-driven AE), but with no sportsWaiver/weekly-limit gating -- the SAE can use it for any cadet, any PMT, any reason. */
+  const SAE_AE_OVERRIDE_NOTE = "SAE override -- no memo";
+  const handleAeOverrideClick = (cadetId: string) => {
+    const current = getValue(cadetId);
+    if (current.status === "AE" && current.notes === SAE_AE_OVERRIDE_NOTE) {
+      setPending((prev) => {
+        const next = { ...prev };
+        delete next[cadetId];
+        return next;
+      });
+    } else {
+      setPending((prev) => ({ ...prev, [cadetId]: { status: "AE", absenceReason: undefined, absenceReasonOther: undefined, notes: SAE_AE_OVERRIDE_NOTE } }));
+    }
+  };
+
   const setValue = (cadetId: string, status: AttendanceStatus, absenceReason: AbsenceReason | undefined, absenceReasonOther?: string) => {
     setPending((prev) => ({
       ...prev,
@@ -684,11 +699,21 @@ export function AttendanceScreen({
                   <TableCell>
                     <div className="flex gap-1">
                       {ATTENDANCE_STATUSES.map((status) => {
-                        // AE/PE are never manually picked -- they're automatic side-effects of the
-                        // memo review lifecycle (Accepted -> AE, Pending -> PE). Always visible (so
+                        // AE/PE are normally automatic side-effects of the memo review lifecycle
+                        // (Accepted -> AE, Pending -> PE), not manually picked -- always visible (so
                         // cadre can see at a glance that a memo already resolved this cell), but
                         // read-only here -- no click, no Clear -- since they work automatically.
-                        const automatic = status === "AE" || status === "PE";
+                        // AE gets one carve-out: the SAE (same Cortes-Garay-only gate as the late-
+                        // correction checkbox below) can override it directly, no memo required --
+                        // the same save path a memo-driven AE already goes through handles this fine,
+                        // including retracting any now-moot Absence Memo assignment on the cadet. But
+                        // a cell that's AE from a REAL memo (or the sports-waiver Token) stays fully
+                        // automatic/read-only even for the SAE -- only a non-AE cell, or one already
+                        // set via this same override, is fair game, so a resolved memo is never
+                        // silently clobbered by clicking the row's AE button.
+                        const isNonOverrideAe = value.status === "AE" && value.notes !== SAE_AE_OVERRIDE_NOTE;
+                        const aeOverride = status === "AE" && canUseLateCorrection && !isNonOverrideAe;
+                        const automatic = (status === "AE" || status === "PE") && !aeOverride;
                         return (
                           <Button
                             key={status}
@@ -696,13 +721,14 @@ export function AttendanceScreen({
                             size="sm"
                             variant="outline"
                             disabled={automatic}
+                            title={aeOverride ? "SAE override -- marks Approved Excuse directly, no memo required" : undefined}
                             className={cn(
                               "h-7 w-11 text-[11px]",
                               automatic && "cursor-default disabled:opacity-70",
                               value.status === status && statusActiveClass(status),
                               isDirty && "ring-2 ring-primary"
                             )}
-                            onClick={automatic ? undefined : () => handleStatusClick(cadet.id, status)}
+                            onClick={automatic ? undefined : aeOverride ? () => handleAeOverrideClick(cadet.id) : () => handleStatusClick(cadet.id, status)}
                           >
                             {status}
                           </Button>
@@ -732,7 +758,7 @@ export function AttendanceScreen({
                         </Button>
                       )}
                       {(value.status !== NONE && value.status !== "AE" && value.status !== "PE") ||
-                      (value.status === "AE" && value.notes === SPORTS_WAIVER_NOTE) ? (
+                      (value.status === "AE" && (value.notes === SPORTS_WAIVER_NOTE || value.notes === SAE_AE_OVERRIDE_NOTE)) ? (
                         <Button
                           type="button"
                           size="sm"
@@ -798,7 +824,9 @@ export function AttendanceScreen({
                           ? value.absenceReasonOther
                           : value.notes === SPORTS_WAIVER_NOTE
                             ? SPORTS_WAIVER_NOTE
-                            : value.absenceReason ?? "—"}
+                            : value.notes === SAE_AE_OVERRIDE_NOTE
+                              ? SAE_AE_OVERRIDE_NOTE
+                              : value.absenceReason ?? "—"}
                       </span>
                     )}
                   </TableCell>

@@ -5,12 +5,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { TrendingUp, Scale, PieChart as PieChartIcon, Table2, Users, Gauge, TriangleAlert, CalendarDays } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MobileFiltersButton } from "@/components/mobile/MobileFiltersButton";
-import { FLIGHTS, GROUPS, SEMESTER_PMT_TOTALS, deriveClass, bucketForEventType, type Flight, type Group, type Standing } from "../../domain/constants";
-import { computeCadetAttendanceSummary, computeCombinedPercent, absencesRemainingForGoodStanding, type BucketTally } from "../../domain/attendance";
+import {
+  FLIGHTS,
+  GROUPS,
+  SEMESTER_PMT_TOTALS,
+  ATTENDANCE_STATUSES,
+  ABSENCE_REASONS,
+  deriveClass,
+  bucketForEventType,
+  type Flight,
+  type Group,
+  type Standing,
+  type AttendanceStatus,
+  type AbsenceReason,
+} from "../../domain/constants";
+import { computeCadetAttendanceSummary, computeCombinedPercent, absencesRemainingForGoodStanding, applyAttendanceStatusChange, clearAttendanceStatus, type BucketTally } from "../../domain/attendance";
 import { shortDate } from "../../domain/memoAnalytics";
 import {
   computeSessionTrend,
@@ -28,9 +44,10 @@ import {
 import { compareByLastName, formatCadetName, formatCadetNameCompact } from "../../domain/nameUtils";
 import { CadetFilterCombobox, ALL_CADETS } from "../../components/accountability/CadetFilterCombobox";
 import { LiquidToggle } from "../../components/analytics/LiquidToggle";
-import type { UnitScope } from "../../domain/access";
+import { isCortesGaray, type UnitScope } from "../../domain/access";
 import type { DashboardNavIntent } from "../../domain/dashboardNav";
-import type { Attendance, PmtEvent, Cadet, AbsenceMemo } from "../../domain/types";
+import type { Attendance, PmtEvent, Cadet, AbsenceMemo, PermissionsConfig, TrainingObjective } from "../../domain/types";
+import type { AttendanceInput } from "../../hooks/useAttendance";
 
 interface Props {
   roster: Cadet[];
@@ -49,6 +66,27 @@ interface Props {
   onGroupFilterChange: (v: Group | "All") => void;
   cadetFilter: string;
   onCadetFilterChange: (v: string) => void;
+  /** SAE-only (Section: master table direct correction) -- clicking a cell below opens a quick-edit dialog instead of staying read-only. */
+  userEmail: string | null | undefined;
+  permissionsConfig: PermissionsConfig;
+  catalog: TrainingObjective[];
+  createAttendance: (input: AttendanceInput, opts?: { refetch?: boolean }) => Promise<Attendance>;
+  updateAttendance: (id: string, input: AttendanceInput, opts?: { refetch?: boolean }) => Promise<void>;
+  deleteAttendance: (id: string, opts?: { refetch?: boolean }) => Promise<void>;
+  applyAbsenceNotPass: (cadet: Cadet, pmtEvent: PmtEvent, catalogById: Map<string, TrainingObjective>) => Promise<void>;
+  assignAbsenceMemo: (
+    cadet: Cadet,
+    pmtEvent: PmtEvent,
+    reason: AbsenceReason | undefined,
+    reasonOther: string | undefined,
+    attendanceId: string,
+    opts?: { refetch?: boolean; lateCorrection?: { note: string } }
+  ) => Promise<void>;
+  retractAbsenceMemoAssignment: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
+  linkPreSubmittedAttendance: (cadetId: string, pmtEventId: string, attendanceId: string, opts?: { refetch?: boolean }) => Promise<boolean>;
+  discardOrphanedPreSubmission: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
+  refetchAttendance: (silent?: boolean) => Promise<void>;
+  refetchAbsenceMemoAssignments: (silent?: boolean) => Promise<void>;
 }
 
 const chartMargin = { top: 8, right: 16, bottom: 8, left: 8 };
@@ -237,7 +275,22 @@ export function AccountabilityAnalyticsView({
   onGroupFilterChange,
   cadetFilter,
   onCadetFilterChange,
+  userEmail,
+  permissionsConfig,
+  catalog,
+  createAttendance,
+  updateAttendance,
+  deleteAttendance,
+  applyAbsenceNotPass,
+  assignAbsenceMemo,
+  retractAbsenceMemoAssignment,
+  linkPreSubmittedAttendance,
+  discardOrphanedPreSubmission,
+  refetchAttendance,
+  refetchAbsenceMemoAssignments,
 }: Props) {
+  const canEditMaster = isCortesGaray(userEmail, permissionsConfig);
+  const catalogById = useMemo(() => new Map(catalog.map((o) => [o.id, o])), [catalog]);
   // A single-unit scoped commander (Flight/Group) only ever gets the Cadet filter -- Flight, Group,
   // and Class all hide for them (Section A3). But "gmc" (all 4 flights, e.g. Montalvo) and
   // "group-and-gmc" (one group PLUS all 4 flights, e.g. Santiago) genuinely span multiple flights, so
@@ -269,6 +322,76 @@ export function AccountabilityAnalyticsView({
   // Master attendance table's own PT/LLAB-FM-D&C stepper -- independent of the filter row above, and
   // also which bucket the Standing filter checks (a cadet can be Good on PT but Hard Limit on LLAB/FM).
   const [tableBucketChoice, setTableBucketChoice] = useState<"PT" | "LLAB_FM">("PT");
+
+  // SAE direct correction (Section: master table click-to-edit) -- clicking any cell opens this,
+  // reusing the exact same side-effect pipeline the Accountability screen's own Save already runs
+  // (domain/attendance.ts's applyAttendanceStatusChange/clearAttendanceStatus) so a correction made
+  // from here is never a second, divergent implementation of "what setting a status actually does."
+  interface EditingCell {
+    cadet: Cadet;
+    pmtEvent: PmtEvent;
+    existing: Attendance | undefined;
+  }
+  const [editingCell, setEditingCell] = useState<EditingCell | undefined>();
+  const [editStatus, setEditStatus] = useState<AttendanceStatus>("P");
+  const [editAbsenceReason, setEditAbsenceReason] = useState<AbsenceReason | undefined>();
+  const [editAbsenceReasonOther, setEditAbsenceReasonOther] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | undefined>();
+
+  const openEdit = (cadet: Cadet, pmtEvent: PmtEvent, existing: Attendance | undefined) => {
+    setEditingCell({ cadet, pmtEvent, existing });
+    setEditStatus(existing?.status ?? "P");
+    setEditAbsenceReason(existing?.absenceReason);
+    setEditAbsenceReasonOther(existing?.absenceReasonOther ?? "");
+    setEditError(undefined);
+  };
+  const closeEdit = () => !editSaving && setEditingCell(undefined);
+
+  const saveEdit = async () => {
+    if (!editingCell) return;
+    setEditSaving(true);
+    setEditError(undefined);
+    try {
+      await applyAttendanceStatusChange(
+        { createAttendance, updateAttendance, deleteAttendance, applyAbsenceNotPass, assignAbsenceMemo, retractAbsenceMemoAssignment, linkPreSubmittedAttendance, discardOrphanedPreSubmission },
+        {
+          cadet: editingCell.cadet,
+          pmtEvent: editingCell.pmtEvent,
+          existing: editingCell.existing,
+          status: editStatus,
+          absenceReason: editStatus === "A" ? editAbsenceReason : undefined,
+          absenceReasonOther: editStatus === "A" ? editAbsenceReasonOther : undefined,
+          notes: editingCell.existing?.notes ?? "",
+          catalogById,
+        }
+      );
+      await Promise.all([refetchAttendance(), refetchAbsenceMemoAssignments()]);
+      setEditingCell(undefined);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : "Failed to save -- try again.");
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const clearEdit = async () => {
+    if (!editingCell) return;
+    setEditSaving(true);
+    setEditError(undefined);
+    try {
+      await clearAttendanceStatus(
+        { deleteAttendance, retractAbsenceMemoAssignment, discardOrphanedPreSubmission },
+        { cadetId: editingCell.cadet.id, pmtEventId: editingCell.pmtEvent.id, existing: editingCell.existing }
+      );
+      await Promise.all([refetchAttendance(), refetchAbsenceMemoAssignments()]);
+      setEditingCell(undefined);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : "Failed to clear -- try again.");
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!initialFilter) return;
@@ -960,9 +1083,24 @@ export function AccountabilityAnalyticsView({
                           combinedTableDays.map((dayEvents) => {
                             const e = dayEvents.find((ev) => bucketForEventType(ev.eventType) === bucket);
                             const record = e ? cellByKey.get(`${cadet.id}__${e.id}`) : undefined;
+                            const dot = record ? <StatusDot status={record.status} /> : <span className="text-muted-foreground">—</span>;
                             return (
                               <TableCell key={dayEvents[0]!.id} className="h-5 px-0.5 py-0.5 text-center">
-                                {e && (record ? <StatusDot status={record.status} /> : <span className="text-muted-foreground">—</span>)}
+                                {e &&
+                                  (canEditMaster ? (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-5 w-7 p-0"
+                                      title="SAE override -- click to correct"
+                                      onClick={() => openEdit(cadet, e, record)}
+                                    >
+                                      {dot}
+                                    </Button>
+                                  ) : (
+                                    dot
+                                  ))}
                               </TableCell>
                             );
                           });
@@ -1029,9 +1167,23 @@ export function AccountabilityAnalyticsView({
                           </TableCell>
                           {tableEvents.map((e) => {
                             const record = cellByKey.get(`${cadet.id}__${e.id}`);
+                            const dot = record ? <StatusDot status={record.status} /> : <span className="text-muted-foreground">—</span>;
                             return (
                               <TableCell key={e.id} className="h-5 px-0.5 py-0.5 text-center">
-                                {record ? <StatusDot status={record.status} /> : <span className="text-muted-foreground">—</span>}
+                                {canEditMaster ? (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-5 w-7 p-0"
+                                    title="SAE override -- click to correct"
+                                    onClick={() => openEdit(cadet, e, record)}
+                                  >
+                                    {dot}
+                                  </Button>
+                                ) : (
+                                  dot
+                                )}
                               </TableCell>
                             );
                           })}
@@ -1071,6 +1223,62 @@ export function AccountabilityAnalyticsView({
                 {ptDrillDownEvent && renderDrillDownSection(ptDrillDownEvent, ptDrillDownPercent, ptMissedCadets)}
                 {llabDrillDownEvent && renderDrillDownSection(llabDrillDownEvent, llabDrillDownPercent, llabMissedCadets)}
               </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!editingCell} onOpenChange={(o) => !o && closeEdit()}>
+        <DialogContent className="max-w-sm">
+          {editingCell && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{formatCadetName(editingCell.cadet)}</DialogTitle>
+                <DialogDescription>
+                  {editingCell.pmtEvent.eventType} — {shortDate(editingCell.pmtEvent.eventDate)}. SAE override -- sets this directly, no memo required.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex flex-wrap gap-1.5">
+                {ATTENDANCE_STATUSES.map((s) => (
+                  <Button key={s} type="button" size="sm" variant={editStatus === s ? "default" : "outline"} onClick={() => setEditStatus(s)}>
+                    {s}
+                  </Button>
+                ))}
+              </div>
+              {editStatus === "A" && (
+                <div className="grid gap-1.5">
+                  <Label>Absence reason</Label>
+                  <Select value={editAbsenceReason ?? ""} onValueChange={(v) => setEditAbsenceReason(v as AbsenceReason)}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a reason" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {ABSENCE_REASONS.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {r}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {editAbsenceReason === "Other" && (
+                    <Input value={editAbsenceReasonOther} onChange={(e) => setEditAbsenceReasonOther(e.target.value)} placeholder="Describe the reason" />
+                  )}
+                </div>
+              )}
+              {editError && <p className="text-sm text-destructive">{editError}</p>}
+              <DialogFooter>
+                {editingCell.existing && (
+                  <Button type="button" variant="ghost" className="text-destructive" onClick={clearEdit} disabled={editSaving}>
+                    Clear
+                  </Button>
+                )}
+                <Button type="button" variant="secondary" onClick={closeEdit} disabled={editSaving}>
+                  Cancel
+                </Button>
+                <Button type="button" onClick={saveEdit} disabled={editSaving || (editStatus === "A" && !editAbsenceReason)}>
+                  {editSaving ? "Saving..." : "Save"}
+                </Button>
+              </DialogFooter>
             </>
           )}
         </DialogContent>

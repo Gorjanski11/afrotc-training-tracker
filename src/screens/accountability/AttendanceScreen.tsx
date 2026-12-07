@@ -7,7 +7,7 @@ import { Save, TriangleAlert, X } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { ATTENDANCE_STATUSES, ABSENCE_REASONS, FLIGHTS, GROUPS, absenceMemoDeadline, type AttendanceStatus, type AbsenceReason, type Flight, type Group } from "../../domain/constants";
-import { isEventFullyRecorded, isFutureCalendarDay, isPostAccountabilityWindowClosed } from "../../domain/attendance";
+import { applyAttendanceStatusChange, clearAttendanceStatus, isEventFullyRecorded, isFutureCalendarDay, isPostAccountabilityWindowClosed } from "../../domain/attendance";
 import { shortDateTime } from "../../domain/memoAnalytics";
 import { compareByLastName, formatCadetName } from "../../domain/nameUtils";
 import { isCortesGaray, type UnitScope } from "../../domain/access";
@@ -47,10 +47,6 @@ interface Props {
 }
 
 const NONE = "__none__";
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
 
 export function AttendanceScreen({
   roster,
@@ -373,6 +369,8 @@ export function AttendanceScreen({
     try {
       for (const [cadetId, value] of Object.entries(pending)) {
         const existing = existingByCadet.get(cadetId);
+        const cadet = roster.find((p) => p.id === cadetId);
+        if (!cadet) continue;
         // Every write below skips its own per-item refetch (`{ refetch: false }`) -- with a whole
         // flight/group's worth of cadets pending at once, refetching + re-rendering the full
         // attendance/absence-memo collections after EVERY single cadet (rather than once at the end
@@ -381,64 +379,42 @@ export function AttendanceScreen({
         if (value.status === NONE) {
           // Clearing back to no input -- delete the saved record (if any) and unwind any downstream
           // side effects tied to it, same as correcting a mistaken Absent away to something else.
-          if (existing) await deleteAttendance(existing.id, { refetch: false });
-          await retractAbsenceMemoAssignment(cadetId, selectedEventId, { refetch: false });
-          await discardOrphanedPreSubmission(cadetId, selectedEventId, { refetch: false });
+          await clearAttendanceStatus(
+            { deleteAttendance, retractAbsenceMemoAssignment, discardOrphanedPreSubmission },
+            { cadetId, pmtEventId: selectedEventId, existing }
+          );
           continue;
         }
 
-        const input: AttendanceInput = {
-          cadetId,
-          pmtEventId: selectedEventId,
-          status: value.status,
-          absenceReason: value.status === "A" ? value.absenceReason : undefined,
-          absenceReasonOther: value.status === "A" ? value.absenceReasonOther : undefined,
-          recordedAt: nowIso(),
-          notes: value.notes ?? existing?.notes ?? "",
-        };
-        let attendanceId: string;
-        if (existing) {
-          await updateAttendance(existing.id, input, { refetch: false });
-          attendanceId = existing.id;
-        } else {
-          const created = await createAttendance(input, { refetch: false });
-          attendanceId = created.id;
-        }
+        // A Flight/Group Commander's mistake, corrected late (existing saved status was "P"), gets
+        // the 48h override instead of the normal 72h-from-PMT-end deadline -- only meaningful for an
+        // "A" write below, `applyAttendanceStatusChange` ignores it otherwise.
+        const lc = getLateCorrection(cadetId);
+        const lateCorrection = canExtendDeadline(cadetId) && lc.enabled && lc.note.trim().length > 0 ? { note: lc.note.trim() } : undefined;
 
-        if (value.status === "A") {
-          const cadet = roster.find((p) => p.id === cadetId);
-          if (cadet) {
-            // Absence auto-fail (explicit project rule): every Training Objective tied to this PMT
-            // becomes Not Pass for this cadet, overwriting whatever was there. Never runs for any
-            // other status, and nothing here ever auto-reverts it later.
-            await applyAbsenceNotPass(cadet, selectedEvent, catalogById);
-            // If the cadet already pre-submitted a memo for this PMT (they knew in advance they'd
-            // miss it), link this real Attendance doc into it and promote straight to PE -- an
-            // excuse is already in progress, so there's nothing new to assign.
-            const linked = await linkPreSubmittedAttendance(cadetId, selectedEventId, attendanceId, { refetch: false });
-            if (linked) {
-              await updateAttendance(attendanceId, { ...input, status: "PE" }, { refetch: false });
-            } else {
-              // An Absence Memo is assigned to the cadet the instant they're marked Absent -- the
-              // cadet then picks it up from the Memo Submissions site. A Flight/Group Commander's
-              // mistake, corrected late (existing saved status was "P"), gets the 48h override instead
-              // of the normal 72h-from-PMT-end deadline.
-              const lc = getLateCorrection(cadetId);
-              const lateCorrection = canExtendDeadline(cadetId) && lc.enabled && lc.note.trim().length > 0 ? { note: lc.note.trim() } : undefined;
-              await assignAbsenceMemo(cadet, selectedEvent, value.absenceReason, value.absenceReasonOther, attendanceId, {
-                refetch: false,
-                lateCorrection,
-              });
-            }
+        await applyAttendanceStatusChange(
+          {
+            createAttendance,
+            updateAttendance,
+            deleteAttendance,
+            applyAbsenceNotPass,
+            assignAbsenceMemo,
+            retractAbsenceMemoAssignment,
+            linkPreSubmittedAttendance,
+            discardOrphanedPreSubmission,
+          },
+          {
+            cadet,
+            pmtEvent: selectedEvent,
+            existing,
+            status: value.status,
+            absenceReason: value.absenceReason,
+            absenceReasonOther: value.absenceReasonOther,
+            notes: value.notes ?? existing?.notes ?? "",
+            catalogById,
+            lateCorrection,
           }
-        } else {
-          // A mistaken Absent entry corrected to something else before the cadet ever submitted a
-          // memo for it -- retract the auto-assignment so it doesn't sit there needing action.
-          await retractAbsenceMemoAssignment(cadetId, selectedEventId, { refetch: false });
-          // The cadet actually showed up (Present/Late/etc.) despite having pre-submitted a future
-          // memo for this PMT -- the excuse is no longer needed (Section F).
-          await discardOrphanedPreSubmission(cadetId, selectedEventId, { refetch: false });
-        }
+        );
       }
       // One explicit refetch of each collection, now that every cadet's writes are in -- not one
       // per cadet (see the per-write `{ refetch: false }` calls above).

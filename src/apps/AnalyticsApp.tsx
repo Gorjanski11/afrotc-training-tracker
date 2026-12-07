@@ -13,6 +13,8 @@ import { useCompletions } from "../hooks/useCompletions";
 import { useAbsenceMemos } from "../hooks/useAbsenceMemos";
 import { useDeviationMemos } from "../hooks/useDeviationMemos";
 import { useAttendanceLink } from "../hooks/useAttendanceLink";
+import { useAbsenceMemoAssignments } from "../hooks/useAbsenceMemoAssignments";
+import { useAutoFailCompletions } from "../hooks/useAutoFailCompletions";
 import { applyUnitScope, excludeCadre, excludeInactive, type TrainingObjectivesAccess, type UnitScope } from "../domain/access";
 import { GMC_DEV_LEVELS, POC_DEV_LEVELS, DEV_LEVELS, type Flight, type Group } from "../domain/constants";
 import { AccountabilityAnalyticsView } from "../screens/analytics/AccountabilityAnalyticsView";
@@ -67,6 +69,11 @@ export function AnalyticsApp({
   const absenceState = useAbsenceMemos();
   const deviationState = useDeviationMemos();
   const attendanceLink = useAttendanceLink();
+  // Only pulled in for AccountabilityAnalyticsView's SAE direct-correction dialog (Section: master
+  // table click-to-edit) -- reuses the exact same side-effect pipeline the Accountability screen's
+  // own Save already runs, instead of a second implementation of "what setting a status does."
+  const absenceMemoAssignmentsState = useAbsenceMemoAssignments();
+  const { applyAbsenceNotPass } = useAutoFailCompletions();
 
   const first: Screen = accountabilityAccess ? "accountability" : trainingObjectivesAccess !== "none" ? "trainingObjectives" : "memorandums";
   const [screen, setScreen] = useState<Screen>(first);
@@ -110,7 +117,8 @@ export function AnalyticsApp({
     completionsState.loading ||
     absenceState.loading ||
     deviationState.loading ||
-    attendanceLink.loading;
+    attendanceLink.loading ||
+    absenceMemoAssignmentsState.loading;
   const loadError =
     cadetsState.error ||
     eventsState.error ||
@@ -119,7 +127,8 @@ export function AnalyticsApp({
     completionsState.error ||
     absenceState.error ||
     deviationState.error ||
-    attendanceLink.error;
+    attendanceLink.error ||
+    absenceMemoAssignmentsState.error;
 
   // Shared between the phone off-canvas sidebar and the desktop floating dock so the two never drift apart.
   const navItems = [
@@ -169,6 +178,19 @@ export function AnalyticsApp({
                       onGroupFilterChange={setGroupFilter}
                       cadetFilter={cadetFilter}
                       onCadetFilterChange={setCadetFilter}
+                      userEmail={userEmail}
+                      permissionsConfig={permissionsConfig}
+                      catalog={catalogState.catalog}
+                      createAttendance={attendanceState.createAttendance}
+                      updateAttendance={attendanceState.updateAttendance}
+                      deleteAttendance={attendanceState.deleteAttendance}
+                      applyAbsenceNotPass={applyAbsenceNotPass}
+                      assignAbsenceMemo={absenceMemoAssignmentsState.assignAbsenceMemo}
+                      retractAbsenceMemoAssignment={absenceMemoAssignmentsState.retractAssignment}
+                      linkPreSubmittedAttendance={absenceMemoAssignmentsState.linkPreSubmittedAttendance}
+                      discardOrphanedPreSubmission={absenceMemoAssignmentsState.discardOrphanedPreSubmission}
+                      refetchAttendance={attendanceState.refetch}
+                      refetchAbsenceMemoAssignments={absenceMemoAssignmentsState.refetch}
                     />
                   </AnimatedPanel>
                 </TabsContent>

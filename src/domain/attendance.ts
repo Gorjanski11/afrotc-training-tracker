@@ -1,6 +1,6 @@
-import { ATTENDANCE_WEIGHT, PERMITTED_ABSENCES_PER_SEMESTER, SEMESTER_PMT_TOTALS, bucketForEventType, standingForAbsencesLeft, type AbsenceAsClass, type AttendanceStatus, type Standing } from "./constants";
+import { ATTENDANCE_WEIGHT, PERMITTED_ABSENCES_PER_SEMESTER, SEMESTER_PMT_TOTALS, bucketForEventType, standingForAbsencesLeft, type AbsenceAsClass, type AbsenceReason, type AttendanceStatus, type Standing } from "./constants";
 import { shortDate } from "./memoAnalytics";
-import type { Attendance, PmtEvent } from "./types";
+import type { Attendance, Cadet, PmtEvent, TrainingObjective } from "./types";
 
 export interface BucketTally {
   weightedSum: number;
@@ -105,6 +105,101 @@ export function computeCombinedPercent(cadetId: string, attendance: Attendance[]
   const fixedTotal = SEMESTER_PMT_TOTALS.PT + SEMESTER_PMT_TOTALS.LLAB_FM;
   const shortfall = countedEvents - weightedSum;
   return Math.max(0, (fixedTotal - shortfall) / fixedTotal);
+}
+
+/**
+ * Every side effect a single cadet's Attendance write can trigger -- shared between the
+ * Accountability screen's own per-PMT save and any other quick-edit surface (e.g. the master table
+ * in Accountability Analytics) so the two never drift into two different versions of "what setting
+ * a status actually does." Signatures mirror the hooks that back them 1:1.
+ */
+export interface AttendanceWriteDeps {
+  createAttendance: (
+    input: { cadetId: string; pmtEventId: string; status: AttendanceStatus; absenceReason: AbsenceReason | undefined; absenceReasonOther: string | undefined; recordedAt: string; notes: string },
+    opts?: { refetch?: boolean }
+  ) => Promise<{ id: string }>;
+  updateAttendance: (
+    id: string,
+    input: { cadetId: string; pmtEventId: string; status: AttendanceStatus; absenceReason: AbsenceReason | undefined; absenceReasonOther: string | undefined; recordedAt: string; notes: string },
+    opts?: { refetch?: boolean }
+  ) => Promise<void>;
+  deleteAttendance: (id: string, opts?: { refetch?: boolean }) => Promise<void>;
+  applyAbsenceNotPass: (cadet: Cadet, pmtEvent: PmtEvent, catalogById: Map<string, TrainingObjective>) => Promise<void>;
+  assignAbsenceMemo: (
+    cadet: Cadet,
+    pmtEvent: PmtEvent,
+    reason: AbsenceReason | undefined,
+    reasonOther: string | undefined,
+    attendanceId: string,
+    opts?: { refetch?: boolean; lateCorrection?: { note: string } }
+  ) => Promise<void>;
+  retractAbsenceMemoAssignment: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
+  linkPreSubmittedAttendance: (cadetId: string, pmtEventId: string, attendanceId: string, opts?: { refetch?: boolean }) => Promise<boolean>;
+  discardOrphanedPreSubmission: (cadetId: string, pmtEventId: string, opts?: { refetch?: boolean }) => Promise<void>;
+}
+
+/**
+ * Sets one cadet's Attendance for one PMT and runs the exact same downstream side effects the
+ * Accountability screen's own Save already does: Absent auto-fails every tied Training Objective
+ * and either promotes straight to PE (a pre-submitted memo already covers it) or auto-assigns a new
+ * Absence Memo; anything else retracts a now-moot pending assignment and discards an orphaned
+ * pre-submission. Every write passes `{ refetch: false }` -- the caller does its own refetch once,
+ * same reasoning as the Accountability screen's own batched Save.
+ */
+export async function applyAttendanceStatusChange(
+  deps: AttendanceWriteDeps,
+  params: {
+    cadet: Cadet;
+    pmtEvent: PmtEvent;
+    existing: Attendance | undefined;
+    status: AttendanceStatus;
+    absenceReason: AbsenceReason | undefined;
+    absenceReasonOther: string | undefined;
+    notes: string;
+    catalogById: Map<string, TrainingObjective>;
+    lateCorrection?: { note: string };
+  }
+): Promise<void> {
+  const { cadet, pmtEvent, existing, status, absenceReason, absenceReasonOther, notes, catalogById, lateCorrection } = params;
+  const cadetId = cadet.id;
+  const pmtEventId = pmtEvent.id;
+
+  const input = {
+    cadetId,
+    pmtEventId,
+    status,
+    absenceReason: status === "A" ? absenceReason : undefined,
+    absenceReasonOther: status === "A" ? absenceReasonOther : undefined,
+    recordedAt: new Date().toISOString(),
+    notes,
+  };
+
+  const attendanceId = existing
+    ? await deps.updateAttendance(existing.id, input, { refetch: false }).then(() => existing.id)
+    : (await deps.createAttendance(input, { refetch: false })).id;
+
+  if (status === "A") {
+    await deps.applyAbsenceNotPass(cadet, pmtEvent, catalogById);
+    const linked = await deps.linkPreSubmittedAttendance(cadetId, pmtEventId, attendanceId, { refetch: false });
+    if (linked) {
+      await deps.updateAttendance(attendanceId, { ...input, status: "PE" }, { refetch: false });
+    } else {
+      await deps.assignAbsenceMemo(cadet, pmtEvent, absenceReason, absenceReasonOther, attendanceId, { refetch: false, lateCorrection });
+    }
+  } else {
+    await deps.retractAbsenceMemoAssignment(cadetId, pmtEventId, { refetch: false });
+    await deps.discardOrphanedPreSubmission(cadetId, pmtEventId, { refetch: false });
+  }
+}
+
+/** Clears a cadet's Attendance for one PMT back to no input -- same as `applyAttendanceStatusChange`, unwinds any now-stale downstream side effects. */
+export async function clearAttendanceStatus(
+  deps: Pick<AttendanceWriteDeps, "deleteAttendance" | "retractAbsenceMemoAssignment" | "discardOrphanedPreSubmission">,
+  params: { cadetId: string; pmtEventId: string; existing: Attendance | undefined }
+): Promise<void> {
+  if (params.existing) await deps.deleteAttendance(params.existing.id, { refetch: false });
+  await deps.retractAbsenceMemoAssignment(params.cadetId, params.pmtEventId, { refetch: false });
+  await deps.discardOrphanedPreSubmission(params.cadetId, params.pmtEventId, { refetch: false });
 }
 
 /** Post-Accountability window: opens at the event's own time, closes 2000 the same calendar day. */
